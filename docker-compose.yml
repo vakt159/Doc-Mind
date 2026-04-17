@@ -1,0 +1,116 @@
+version: '3.8'
+
+services:
+  db:
+    image: pgvector/pgvector:pg15
+    container_name: lang_chain_db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: documents_db
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d documents_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - lang_chain_network
+
+  redis:
+    image: redis:7-alpine
+    container_name: lang_chain_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - lang_chain_network
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: lang_chain_web
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL_ASYNC: postgresql+asyncpg://postgres:postgres@db:5432/documents_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_HOST: db
+      POSTGRES_DB_PORT: 5432
+      POSTGRES_DB: documents_db
+      CELERY_BROKER_URL: redis://redis:6379/0
+      GROQ_API_KEY: ${GROQ_API_KEY}
+      PYTHONUNBUFFERED: 1
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./src:/app/src
+      - ./uploads:/app/uploads
+    networks:
+      - lang_chain_network
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: lang_chain_worker
+    command: celery -A src.core.celery_app.celery_app worker --loglevel=info
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL_ASYNC: postgresql+asyncpg://postgres:postgres@db:5432/documents_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_HOST: db
+      POSTGRES_DB_PORT: 5432
+      POSTGRES_DB: documents_db
+      CELERY_BROKER_URL: redis://redis:6379/0
+      GROQ_API_KEY: ${GROQ_API_KEY}
+      PYTHONUNBUFFERED: 1
+    volumes:
+      - ./src:/app/src
+      - ./uploads:/app/uploads
+    networks:
+      - lang_chain_network
+    restart: unless-stopped
+  frontend:
+    image: node:20-alpine
+    container_name: lang_chain_frontend
+    working_dir: /app
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    depends_on:
+      - web
+    networks:
+      - lang_chain_network
+volumes:
+  db_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  lang_chain_network:
+    driver: bridge
